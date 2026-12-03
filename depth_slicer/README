@@ -1,0 +1,21 @@
+
+depth_slicer.py - turn one image into depth-ordered RGBA slices plus a mouse-driven parallax viewer.
+
+Pipeline
+  1. Estimate a depth map (Depth Anything 3 "DA3MONO-LARGE" by default, Depth Anything V2 as fallback,
+     or bring your own depth map with --depth-map).
+  2. Convert depth to "nearness" in [0, 1] (1 = closest to the camera) and cut it into N slices.
+  3. For every slice:
+       - pixels FURTHER away than the slice  -> transparent
+       - pixels IN FRONT of the slice        -> removed and inpainted (from the slice and everything behind it),
+                                                but only within --reveal-margin of the slice, since that is
+                                                all parallax can ever uncover; the rest stays transparent
+     the furthest layer is filled everywhere and acts as an opaque base.
+  4. Save each slice as slice_XX.png (RGBA, 00 = furthest), plus depth.png and manifest.json.
+  5. Write viewer.html: all slices stacked, shifted by cursor position for a parallax effect
+     (there is also an exploded 3D view that shows the slices as separate planes).
+
+Usage
+  python depth_slicer.py photo.jpg
+  python depth_slicer.py photo.jpg -n 10 --inpaint lama --open
+  python depth_slicer.py photo.jpg --depth-map my_depth.png      # skip the model entirely

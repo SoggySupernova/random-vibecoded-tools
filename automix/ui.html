@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>automix</title>
+<style>
+:root{
+  --bg:#f4f3f0; --card:#ffffff; --ink:#1b1b1f; --mute:#6b6b75; --line:#e3e1db; --chip:#efede8; --chip-on:#1b1b1f; --chip-on-ink:#ffffff;
+  --accent:#e8472b; --a:#2f6fed; --b:#d9822b; --good:#1f9d63; --bad:#d23b3b; --wave:#9a99a6; --shade:rgba(244,243,240,.62);
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#121214; --card:#1b1b1f; --ink:#f1f0ee; --mute:#9a9aa6; --line:#2c2c33; --chip:#26262c; --chip-on:#f1f0ee; --chip-on-ink:#121214;
+  --accent:#ff6a4d; --a:#6c9bff; --b:#f0a255; --good:#3dc68a; --bad:#ff6b6b; --wave:#6d6d7a; --shade:rgba(18,18,20,.62);}
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:20px;margin:0;letter-spacing:.2px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}
+header .sub{color:var(--mute);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);margin:0 0 12px;font-weight:600}
+.song-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
+.slot{font-weight:700;font-size:12px;padding:2px 8px;border-radius:6px;color:#fff}
+.slot.A{background:var(--a)} .slot.B{background:var(--b)}
+.fname{font-weight:600;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pill{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--chip);color:var(--ink);white-space:nowrap}
+.pill.key{font-weight:700}
+.spacer{flex:1}
+button,.btn{font:inherit;color:inherit;cursor:pointer}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:9px;padding:6px 12px}
+.btn:hover{border-color:var(--mute)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:disabled{opacity:.5;cursor:not-allowed}
+.btn.small{padding:2px 8px;font-size:13px}
+.drop{border:1.5px dashed var(--line);border-radius:12px;padding:26px;text-align:center;color:var(--mute);cursor:pointer}
+.drop.over{border-color:var(--accent);color:var(--ink)}
+canvas{display:block;width:100%;height:110px;border-radius:8px;background:var(--chip);cursor:crosshair}
+.hint{color:var(--mute);font-size:12px;margin-top:6px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:12px 0}
+.row .lbl{width:92px;color:var(--mute);font-size:13px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{border:0;background:var(--chip);padding:7px 12px;border-radius:9px}
+.seg button.on{background:var(--chip-on);color:var(--chip-on-ink);font-weight:600}
+.seg button:disabled{opacity:.35;cursor:not-allowed}
+.seg.off{opacity:.45;pointer-events:none}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:720px){.grid2{grid-template-columns:1fr}.row .lbl{width:100%}}
+.pts{display:flex;align-items:center;gap:6px;background:var(--chip);border-radius:10px;padding:6px 8px}
+.pts b{font-variant-numeric:tabular-nums}
+.pickline{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.songs-mini{display:flex;gap:10px;flex-wrap:wrap;margin-top:4px}
+.songs-mini .pill{font-size:13px}
+.auto{border-left:3px solid var(--accent);padding:6px 12px;margin:6px 0 2px;background:var(--chip);border-radius:0 8px 8px 0;font-size:14px}
+.why{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.why span{font-size:12px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:1px 8px;color:var(--mute)}
+input[type=range]{accent-color:var(--accent);width:190px}
+select,textarea,input[type=text]{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+textarea{width:100%;min-height:54px;resize:vertical}
+audio{width:100%;margin-top:6px}
+.warn{color:#b8860b;font-size:13px;margin-top:6px}
+.verdicts button{border:1px solid var(--line);background:var(--card);padding:7px 16px;border-radius:9px}
+.verdicts button.on.good{background:var(--good);border-color:var(--good);color:#fff}
+.verdicts button.on.ok{background:var(--chip-on);color:var(--chip-on-ink)}
+.verdicts button.on.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--chip-on);color:var(--chip-on-ink);padding:9px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+#toast.show{opacity:1} #toast.err{background:var(--bad);color:#fff}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:s .7s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes s{to{transform:rotate(360deg)}}
+.hidden{display:none!important}
+details summary{cursor:pointer;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>automix</h1><span class="sub">pick a transition, hear it, tell it how it did</span></header>
+
+  <!-- songs -->
+  <section class="card" id="cardA"><div id="songA"></div></section>
+  <section class="card" id="cardB"><div id="songB"></div></section>
+
+  <!-- editor -->
+  <section class="card" id="editor">
+    <h2>Transition</h2>
+    <div id="editorBody" class="hint">Load both songs to build a transition.</div>
+  </section>
+
+  <!-- result -->
+  <section class="card hidden" id="result">
+    <h2>Result</h2>
+    <div id="resInfo"></div>
+    <audio id="player" controls preload="auto"></audio>
+    <div class="row" style="margin-bottom:0">
+      <button class="btn small" id="jump">Jump to 5 s before the transition</button>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <div class="row" style="margin-top:0"><span class="lbl" style="width:auto">How did it sound?</span>
+      <span class="verdicts seg" id="verdicts">
+        <button data-v="good" class="good">Good</button><button data-v="ok" class="ok">OK</button><button data-v="bad" class="bad">Bad</button>
+      </span>
+    </div>
+    <textarea id="note" placeholder="Optional note: e.g. left A too early, wanted the cut on bar 16, low-pass was too long"></textarea>
+    <div class="row">
+      <button class="btn primary" id="saveLog">Save to log</button>
+      <span class="hint" id="logCount"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Training log</h2>
+    <div class="row" style="margin-top:0">
+      <a class="btn" id="export" href="/api/log" download="automix_feedback.jsonl">Export log</a>
+      <span class="hint" id="logCount2">Each saved verdict records both songs' analysis, what the planner would have chosen, and what you chose. Send the exported file back to retune the planner.</span>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = t => { t = Math.max(0, t); const m = Math.floor(t/60); return m + ":" + (t - m*60).toFixed(1).padStart(4,"0"); };
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+const S = { songs:{A:null,B:null}, set:{leave_at:null, enter_at:null, bars:4, volume:"smooth_crossfade", eq:"none", effect:"none", pause_beats:2, normalise:true},
+            eagerness:0.5, span:12, stretch:"auto", auto:null, gapless:null, verdict:null, rendered:false, busy:false };
+
+function toast(msg, err){ const t=$("#toast"); t.textContent=msg; t.className="show"+(err?" err":""); clearTimeout(toast.h); toast.h=setTimeout(()=>t.className="",err?5000:2200); }
+async function api(path, body){
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body||{})});
+  const j = await r.json(); if(!r.ok) throw new Error(j.error||r.statusText); return j;
+}
+
+/* ---------------- songs ---------------- */
+function renderSong(slot){
+  const el = $("#song"+slot), d = S.songs[slot], role = slot==="A" ? "outgoing" : "incoming";
+  if(!d){
+    el.innerHTML = `<div class="song-head"><span class="slot ${slot}">${slot}</span><b>Song ${slot}</b><span class="pill">${role}</span></div>
+      <div class="drop" id="drop${slot}">Drop an audio file here or click to choose<input type="file" id="file${slot}" accept="audio/*,.mp3,.m4a,.flac,.wav,.ogg" hidden></div>`;
+    const drop = $("#drop"+slot), inp = $("#file"+slot);
+    drop.onclick = () => inp.click();
+    inp.onchange = () => inp.files[0] && upload(slot, inp.files[0]);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && upload(slot, e.dataTransfer.files[0]); };
+    return;
+  }
+  const s = d.summary;
+  el.innerHTML = `<div class="song-head"><span class="slot ${slot}">${slot}</span><span class="fname" title="${d.name}">${d.name}</span>
+      <span class="pill">${d.bpm.toFixed(1)} BPM</span><span class="pill key">${d.key}</span>
+      <span class="pill">${s.bars} bars · ${fmt(d.dur)}</span>
+      <span class="pill">${s.starts_abruptly?"abrupt":"soft"} start</span><span class="pill">${s.ends_abruptly?"abrupt":"soft"} end</span>
+      <span class="spacer"></span><button class="btn small" id="swap${slot}">Replace</button></div>
+      <canvas id="wave${slot}"></canvas>
+      <div class="hint">${slot==="A" ? "Click the waveform to choose where A is left." : "Click the waveform to choose where B comes in."} Thin lines are bars; taller lines every 4 bars; dashed lines are detected section changes.</div>`;
+  $("#swap"+slot).onclick = () => { S.songs[slot]=null; renderSong(slot); renderEditor(); };
+  const cv = $("#wave"+slot);
+  cv.onclick = e => { const t = xToTime(slot, e); pickPoint(slot, t); };
+  cv.onmousemove = e => { cv._hover = xToTime(slot, e, true); drawWave(slot); };
+  cv.onmouseleave = () => { cv._hover = null; drawWave(slot); };
+  drawWave(slot);
+}
+function xToTime(slot, e){ const cv=$("#wave"+slot), r=cv.getBoundingClientRect(); return (e.clientX-r.left)/r.width * S.songs[slot].dur; }
+function snap(slot, t){ const db=S.songs[slot].downbeats; let bi=0,bd=1e9; db.forEach((x,i)=>{const d=Math.abs(x-t); if(d<bd){bd=d;bi=i;}}); return bi; }
+function pickPoint(slot, t){
+  const d=S.songs[slot], i=snap(slot,t), v=d.downbeats[i];
+  if(slot==="A"){
+    // "end of A" is a point of its own: the last bar usually ends mid-bar, so it can't be a bar line
+    const end=d.summary.audible_s[1];
+    S.set.leave_at = Math.abs(t-end) < Math.abs(t-v) ? null : v;
+  } else S.set.enter_at=v;
+  touched();
+}
+function nudge(slot, n){
+  const d=S.songs[slot], cur = slot==="A" ? S.set.leave_at : S.set.enter_at;
+  const base = cur==null ? (slot==="A" ? d.downbeats.length-1 : 0) : snap(slot, cur);
+  const j = base+n;
+  if(slot==="A" && j>d.downbeats.length-1){ S.set.leave_at=null; touched(); return; }
+  const i = Math.min(d.downbeats.length-1, Math.max(0, j)); pickPoint(slot, d.downbeats[i]);
+}
+function overlapSeconds(slot){
+  if(["cut","cut_pause","gapless"].includes(S.set.volume)||S.set.bars===0) return 0;
+  const sy = S.auto && S.lastPlan ? S.lastPlan.beat_matched : true;
+  const d=S.songs[slot]; return sy ? S.set.bars * d.summary.bar_s : 3;
+}
+function drawWave(slot){
+  const d = S.songs[slot]; if(!d) return;
+  const cv = $("#wave"+slot), dpr = window.devicePixelRatio||1;
+  const W = cv.clientWidth*dpr, H = cv.clientHeight*dpr; if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;}
+  const g = cv.getContext("2d"); g.clearRect(0,0,W,H);
+  const X = t => t/d.dur*W, mid = H/2, col = css(slot==="A"?"--a":"--b");
+  const sm = d.summary;
+  // intro / outro bands
+  g.fillStyle = css("--line"); g.globalAlpha=.55;
+  const iEnd = sm.intro_end_bar>0 ? d.downbeats[Math.min(sm.intro_end_bar, d.downbeats.length-1)] : 0;
+  const oStart = sm.outro_start_bar < d.downbeats.length ? d.downbeats[sm.outro_start_bar] : d.dur;
+  if(iEnd>0) g.fillRect(X(sm.audible_s[0]), 0, X(iEnd)-X(sm.audible_s[0]), H);
+  if(oStart<sm.audible_s[1]) g.fillRect(X(oStart), 0, X(sm.audible_s[1])-X(oStart), H);
+  g.globalAlpha=1;
+  // peaks
+  g.fillStyle = css("--wave");
+  const n = d.peaks.length;
+  for(let i=0;i<n;i++){ const x = i/n*W, h = Math.max(1, d.peaks[i]*(H*0.46)); g.fillRect(x, mid-h, Math.max(1,W/n), h*2); }
+  // bar lines
+  d.downbeats.forEach((t,i)=>{ const x=X(t); g.strokeStyle=css("--ink"); g.globalAlpha = i%8===0?.35:(i%4===0?.2:.08); g.lineWidth=dpr; g.beginPath(); g.moveTo(x, i%4===0?0:H*.35); g.lineTo(x, i%4===0?H:H*.65); g.stroke(); });
+  g.globalAlpha=1; g.font = (10*dpr)+"px system-ui"; g.fillStyle=css("--mute");
+  d.downbeats.forEach((t,i)=>{ if(i%8===0) g.fillText(i, X(t)+3*dpr, 11*dpr); });
+  // sections
+  g.setLineDash([4*dpr,3*dpr]); g.strokeStyle=css("--ink"); g.globalAlpha=.5;
+  sm.section_times_s.forEach(t=>{ if(t>0.5){ g.beginPath(); g.moveTo(X(t),0); g.lineTo(X(t),H); g.stroke(); }});
+  g.setLineDash([]); g.globalAlpha=1;
+  // chosen point
+  const pt = slot==="A" ? S.set.leave_at : S.set.enter_at, ov = overlapSeconds(slot);
+  const natural = pt==null;
+  const p0 = pt!=null ? pt : (slot==="A" ? sm.audible_s[1] : sm.audible_s[0]);
+  g.fillStyle = css("--shade");
+  if(slot==="A") g.fillRect(X(p0+ov), 0, W-X(p0+ov), H); else g.fillRect(0, 0, X(p0), H);
+  if(ov>0){ g.fillStyle=col; g.globalAlpha=.28; g.fillRect(X(p0), 0, X(ov)-X(0), H); g.globalAlpha=1; }
+  g.strokeStyle=col; g.lineWidth=2.5*dpr; g.beginPath(); g.moveTo(X(p0),0); g.lineTo(X(p0),H); g.stroke();
+  g.fillStyle=col; g.font="bold "+(11*dpr)+"px system-ui";
+  const lab = (slot==="A"?"leave ":"enter ")+fmt(p0)+(natural?" (natural)":"");
+  const tw = g.measureText(lab).width, lx = Math.min(W-tw-4*dpr, Math.max(4*dpr, X(p0)+5*dpr));
+  g.fillText(lab, lx, H-6*dpr);
+  // hover
+  if(cv._hover!=null){ let i=snap(slot,cv._hover), t=d.downbeats[i], endHover=false;
+    if(slot==="A" && Math.abs(cv._hover-sm.audible_s[1]) < Math.abs(cv._hover-t)){ t=sm.audible_s[1]; endHover=true; } g.strokeStyle=css("--ink"); g.globalAlpha=.6; g.lineWidth=dpr; g.beginPath(); g.moveTo(X(t),0); g.lineTo(X(t),H); g.stroke(); g.globalAlpha=1;
+    g.fillStyle=css("--ink"); g.font=(11*dpr)+"px system-ui"; const s2=endHover?`end of A · ${fmt(t)}`:`bar ${i} · ${fmt(t)}`; const w2=g.measureText(s2).width; g.fillText(s2, Math.min(W-w2-4*dpr, X(t)+5*dpr), 24*dpr); }
+}
+async function upload(slot, file){
+  const el = $("#song"+slot); el.innerHTML = `<div class="song-head"><span class="slot ${slot}">${slot}</span><b>${file.name}</b></div><div class="hint"><span class="spin"></span>Analysing (beats, bars, sections, key) – this takes a little while…</div>`;
+  try{
+    const r = await fetch("/api/upload/"+slot, {method:"POST", headers:{"X-Filename":encodeURIComponent(file.name)}, body:file});
+    const j = await r.json(); if(!r.ok) throw new Error(j.error||"upload failed");
+    S.songs[slot]=j; S.set.leave_at = slot==="A" ? null : S.set.leave_at; S.rendered=false;
+    renderSong(slot); await afterLoad();
+  }catch(e){ toast(e.message, true); S.songs[slot]=null; renderSong(slot); }
+}
+async function afterLoad(){
+  if(!(S.songs.A && S.songs.B)){ renderEditor(); return; }
+  await replan(true);
+}
+async function replan(applyAuto){
+  try{
+    const r = await api("/api/plan", {eagerness:S.eagerness});
+    S.auto = r.auto; S.gapless = r.gapless;
+    if(applyAuto) applyPlan(r.auto, false);
+    renderEditor();
+  }catch(e){ toast(e.message,true); }
+}
+function applyPlan(p, rerender=true){
+  S.lastPlan = p;
+  S.set.leave_at = p.natural_cut ? null : p.leave_a_s;
+  S.set.enter_at = p.natural_cut ? null : p.enter_b_s;
+  if(p.volume==="gapless"){ S.set.bars=0; S.set.volume="gapless"; S.set.leave_at=null; S.set.enter_at=null; S.set.eq="none"; S.set.effect="none";
+    if(rerender){ renderEditor(); } drawWave("A"); drawWave("B"); return; }
+  if(p.volume==="cut"||p.volume==="cut_pause"){ S.set.bars=0; S.set.volume=p.volume; }
+  else { S.set.bars = p.bars>0 ? p.bars : 4; S.set.volume=p.volume; }
+  S.set.eq = p.eq; S.set.effect = p.effect;
+  if(rerender){ renderEditor(); } drawWave("A"); drawWave("B");
+}
+function touched(){ renderEditor(); }
+
+/* ---------------- editor ---------------- */
+const OVL=[["cut","Cut"],["cut_pause","Cut + pause"],[2,"2 bars"],[4,"4 bars"],[8,"8 bars"]];
+const VOLS=[["fade_in_cut_out","Fade in cut out"],["smooth_crossfade","Smooth crossfade"],["overlap","Overlap"],["gapless","Gapless join"]];
+function seg(id, opts, cur, off){ return `<div class="seg ${off?"off":""}" id="${id}">` + opts.map(([v,l])=>`<button data-v="${v}" class="${String(cur)===String(v)?"on":""}">${l}</button>`).join("") + `</div>`; }
+function renderEditor(){
+  const eb = $("#editorBody");
+  if(!(S.songs.A && S.songs.B)){ eb.className="hint"; eb.textContent="Load both songs to build a transition."; drawWave("A"); drawWave("B"); return; }
+  eb.className="";
+  const A=S.songs.A, B=S.songs.B, st=S.set, cut = st.volume==="cut"||st.volume==="cut_pause", gl = st.volume==="gapless";
+  const gap = Math.abs(B.bpm/A.bpm-1);
+  const au = S.auto;
+  const flow = S.gapless && S.gapless.flows ? `<span class="pill">these already flow into each other – try “Gapless join”</span>` : "";
+  eb.innerHTML = `
+   <div class="songs-mini"><span class="slot A">A</span><span class="pill">${A.bpm.toFixed(1)} BPM</span><span class="pill key">${A.key}</span>
+      <span style="color:var(--mute)">→</span><span class="slot B">B</span><span class="pill">${B.bpm.toFixed(1)} BPM</span><span class="pill key">${B.key}</span> ${flow}</div>
+   ${au?`<div class="auto"><b>Planner's pick:</b> ${au.gapless ? au.description : `leave A ${fmt(au.leave_a_s)} → enter B ${fmt(au.enter_b_s)} · ${au.description}`}
+      <div class="why">${au.reasons.map(r=>`<span>${r}</span>`).join("")}</div>
+      <div style="margin-top:8px"><button class="btn small" id="useAuto">Use this</button> <button class="btn small" id="renderAuto">Use and render</button></div></div>`:""}
+   <div class="row"><span class="lbl">Leave A at</span>
+     <div class="pts"><button class="btn small" data-n="-8" data-s="A">‹8</button><button class="btn small" data-n="-1" data-s="A">‹</button>
+       <b>${st.leave_at==null?"end of A":fmt(st.leave_at)+" · bar "+snap("A",st.leave_at)}</b>
+       <button class="btn small" data-n="1" data-s="A">›</button><button class="btn small" data-n="8" data-s="A">8›</button>
+       <button class="btn small" id="clrA" title="Let the transition start at the natural end of A">natural</button></div></div>
+   <div class="row"><span class="lbl">Enter B at</span>
+     <div class="pts"><button class="btn small" data-n="-8" data-s="B">‹8</button><button class="btn small" data-n="-1" data-s="B">‹</button>
+       <b>${st.enter_at==null?"start of B":fmt(st.enter_at)+" · bar "+snap("B",st.enter_at)}</b>
+       <button class="btn small" data-n="1" data-s="B">›</button><button class="btn small" data-n="8" data-s="B">8›</button>
+       <button class="btn small" id="clrB" title="Enter B at its natural start">natural</button></div></div>
+   <div class="row"><span class="lbl">Overlap</span>${seg("sOv",OVL, cut?st.volume:st.bars, gl)}
+      ${st.volume==="cut_pause"?`<span class="hint" style="margin:0">pause</span><select id="pause"><option value="1">1 beat</option><option value="2">2 beats</option><option value="4">4 beats</option><option value="8">8 beats</option></select>`:""}</div>
+   <div class="row"><span class="lbl">Volume</span>${seg("sVol",VOLS, st.volume, cut)}</div>
+   <div class="row"><span class="lbl">EQ</span>${seg("sEq",[["none","None"],["bass_swap","Center bass swap"]], st.eq, cut||gl)}</div>
+   <div class="row"><span class="lbl">Effects</span>${seg("sFx",[["none","None"],["lowpass_in","Low pass filter in"]], st.effect, cut||gl)}</div>
+   ${gap>0.1 && !cut && !gl ? `<div class="warn">Tempos are ${(gap*100).toFixed(0)}% apart (before octave folding). Beyond 10% the planner will not beat-match or stretch; it uses a short unsynced overlap.</div>`:""}
+   <div class="row"><span class="lbl">Loudness</span><label><input type="checkbox" id="norm" ${st.normalise?"checked":""}> Turn B down to A's level if it is louder (eases back to normal after the transition)</label></div>
+   <div class="row"><span class="lbl">Eagerness</span><input type="range" id="eag" min="0" max="1" step="0.05" value="${S.eagerness}"><b id="eagv">${S.eagerness.toFixed(2)}</b>
+     <span class="hint" style="margin:0">how much of A's end / B's start the planner may skip when it picks</span></div>
+   <div class="row"><span class="lbl">Preview</span><select id="span"><option value="8">±8 s</option><option value="12">±12 s</option><option value="20">±20 s</option><option value="30">±30 s</option></select>
+     <details><summary>Advanced</summary>
+       <div style="margin-top:6px">Tempo change: <select id="stretch"><option value="auto">auto</option><option value="resample">resample (pitch follows)</option><option value="timestretch">time-stretch (keeps pitch)</option></select></div></details>
+     <span class="spacer"></span><button class="btn primary" id="render" ${S.busy?"disabled":""}>${S.busy?'<span class="spin"></span>Rendering…':"Render preview"}</button></div>`;
+  $("#span").value = S.span; $("#stretch").value = S.stretch;
+  eb.querySelectorAll("[data-n]").forEach(b=> b.onclick = () => nudge(b.dataset.s, +b.dataset.n));
+  $("#clrA").onclick = () => { S.set.leave_at=null; touched(); };
+  $("#clrB").onclick = () => { S.set.enter_at=null; touched(); };
+  $("#sOv").onclick = e => { const v=e.target.dataset.v; if(v==null) return;
+      if(v==="cut"||v==="cut_pause"){ S.set.bars=0; S.set.volume=v; }
+      else { S.set.bars=+v; if(["cut","cut_pause","gapless"].includes(S.set.volume)) S.set.volume="smooth_crossfade"; } touched(); };
+  if($("#pause")){ $("#pause").value=S.set.pause_beats; $("#pause").onchange = e => S.set.pause_beats=+e.target.value; }
+  $("#norm").onchange = e => S.set.normalise = e.target.checked;
+  $("#sVol").onclick = e => { const v=e.target.dataset.v; if(!v) return; S.set.volume=v; if(S.set.bars===0 && v!=="gapless") S.set.bars=4; touched(); };
+  $("#sEq").onclick = e => { const v=e.target.dataset.v; if(v){ S.set.eq=v; touched(); } };
+  $("#sFx").onclick = e => { const v=e.target.dataset.v; if(v){ S.set.effect=v; touched(); } };
+  $("#eag").oninput = e => { S.eagerness=+e.target.value; $("#eagv").textContent=S.eagerness.toFixed(2); clearTimeout(S.eh); S.eh=setTimeout(()=>replan(false),300); };
+  $("#span").onchange = e => S.span=+e.target.value;
+  $("#stretch").onchange = e => S.stretch=e.target.value;
+  $("#render").onclick = render;
+  if($("#useAuto")){ $("#useAuto").onclick = () => { applyPlan(S.auto); toast("Controls set to the planner's pick"); };
+                     $("#renderAuto").onclick = () => { applyPlan(S.auto); render(); }; }
+  drawWave("A"); drawWave("B");
+}
+
+/* ---------------- render + log ---------------- */
+async function render(){
+  if(S.busy) return; S.busy=true; renderEditor();
+  try{
+    const r = await api("/api/render", {eagerness:S.eagerness, preview_s:S.span, stretch:S.stretch, settings:S.set});
+    if(r.plan){ S.lastPlan = r.plan; }
+    S.rendered=true; S.verdict=null; showResult(r);
+  }catch(e){ toast(e.message, true); }
+  S.busy=false; renderEditor();
+}
+function showResult(r){
+  $("#result").classList.remove("hidden");
+  const p=r.plan, a=r.auto;
+  const same = (!p && a && a.gapless) || p && a && !a.gapless && p.leave_a_s===a.leave_a_s && p.enter_b_s===a.enter_b_s && p.bars===a.bars && p.volume===a.volume && p.eq===a.eq && p.effect===a.effect;
+  $("#resInfo").innerHTML = `<div class="pickline"><b>${p ? `Left A at ${fmt(p.leave_a_s)}, entered B at ${fmt(p.enter_b_s)}` : "Gapless join"}</b>
+      ${p?`<span class="pill">${p.description}</span>`:""}${same?`<span class="pill">same as the planner's pick</span>`:`<span class="pill">differs from the planner's pick</span>`}
+      <span class="pill">rendered in ${r.render_s}s</span></div>
+      ${p?`<div class="why">${p.reasons.map(x=>`<span>${x}</span>`).join("")}</div>`:""}
+      ${r.warnings.map(w=>`<div class="warn">${w}</div>`).join("")}`;
+  const pl=$("#player"); pl.src=r.url; pl.dataset.t=r.transition_at; pl.load();
+  pl.oncanplay = () => { pl.oncanplay=null; pl.currentTime=Math.max(0, r.transition_at-5); pl.play().catch(()=>{}); };
+  document.querySelectorAll("#verdicts button").forEach(b=>b.classList.remove("on"));
+  $("#note").value="";
+  $("#result").scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+$("#jump").onclick = () => { const pl=$("#player"); pl.currentTime=Math.max(0,(+pl.dataset.t||0)-5); pl.play(); };
+$("#verdicts").onclick = e => { const v=e.target.dataset.v; if(!v) return; S.verdict=v;
+  document.querySelectorAll("#verdicts button").forEach(b=>b.classList.toggle("on", b.dataset.v===v)); };
+$("#saveLog").onclick = async () => {
+  if(!S.verdict){ toast("Pick Good / OK / Bad first", true); return; }
+  try{ const r = await api("/api/log", {verdict:S.verdict, note:$("#note").value}); setCount(r.count); toast("Saved to log ("+r.count+(r.count===1?" entry":" entries")+")"); }
+  catch(e){ toast(e.message,true); }
+};
+function setCount(n){ $("#logCount").textContent = n+" "+(n===1?"entry":"entries")+" logged"; }
+
+window.addEventListener("resize", ()=>{ drawWave("A"); drawWave("B"); });
+(async function init(){
+  try{
+    const st = await (await fetch("/api/state")).json(); setCount(st.log_count);
+    for(const k of ["A","B"]) if(st[k]) S.songs[k]=st[k];
+  }catch(e){}
+  renderSong("A"); renderSong("B");
+  if(S.songs.A && S.songs.B) afterLoad(); else renderEditor();
+})();
+</script>
+</body>
+</html>
