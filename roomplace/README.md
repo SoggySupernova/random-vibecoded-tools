@@ -61,3 +61,31 @@ illusion. Only yaw is tracked (no pitch/roll/head translation yet).
 * `--hrtf-info` prints sample rate, length, `Data.Delay`, onset and interaural delay ranges, how much energy
   rings on after the onset, the level correction, and warnings (e.g. a NoITD file, or measurement-room
   reflections inside the responses).
+
+### Big rooms (church, concert hall) and the "delay between dry and wet"
+An empty box has almost no reflections between the first floor/ceiling bounces and the first wall echoes, so
+the image-source part of the response has a real *gap* before the diffuse tail starts. Two things make it
+audible: (1) the early field being quieter than the tail (depends on the HRTF's gain), and (2) the tail
+starting abruptly. Defaults now handle both:
+* `--hrtf-norm scene` (default): the SOFA is scaled so this room's early field has the same energy as with the
+  built-in model, so the dry/wet balance is the same whichever HRTF you use (`diffuse` / `none` are available).
+* Large rooms (mixing time >= 75 ms) cross-fade over 75% of the mixing time instead of 30 ms, so the tail
+  starts earlier and fills the gap. Tune with `--fade-ms` (e.g. 150-190 for a church; 30 gives the old behaviour)
+  and `--reverb-db` for the overall wet level.
+
+## Pitch (looking up/down), surround upmix, HRTF test
+**Pitch** (`--live`): on the phone page tap *Calibrate pitch*, look straight ahead, and nod DOWN once and back
+(or press `n`). The nod's rotation axis tells the program which way your head faces in the phone's frame, so the
+phone can still be mounted any way. If up/down feel reversed, tap *Invert pitch* (`p`). Pitch rows (`--pitch-max`
+45, `--pitch-step` 15) render in the background once you calibrate, so playback never waits; the nearest finished
+row is used meanwhile. Roll is not tracked. `--pitch-max 0` = yaw only. `--simulate OUT --sim-path path.csv`
+accepts a third pitch column.
+
+**Surround upmix** (`--upmix surround5|surround7`, `--upmix-amount 0..1`): stereo is split per time-frequency bin
+into direct and ambient parts (inter-channel coherence); the centre is extracted; ambience goes to side/rear
+virtual speakers through decorrelators. The speakers sit on a circle (`--distance`) around the listener, shrunk to
+fit the room. Works offline and in `--live`; cost grows with the number of speakers.
+
+**Front/back confusion**: `--hrtf-demo OUT.wav [A.sofa B.sofa ...]` renders a blind front/back test (answer key
+printed) for the built-in model and each SOFA file; pick the file you score best on. For the built-in model try
+`--rear-cue 9 --front-cue 3`. Head tracking (yaw) is the strongest cue; wired headphones keep it believable.

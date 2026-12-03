@@ -53,19 +53,30 @@ def yaw_of(D):
 
 
 class HeadTracker:
-    """Thread-safe yaw state fed by the phone."""
+    """Thread-safe head pose (yaw + pitch) state fed by the phone.
+
+    Yaw alone needs no calibration.  For pitch we must know which way the head
+    faces in the phone's frame: start_nod() measures it from one nod (the nod's
+    rotation axis is the head's left-right axis) and stores it in DEVICE
+    coordinates (Mh), so recentering later stays valid:
+        Rh = Mh^T (R0^T R) Mh      yaw = atan2(Rh10, Rh00)   elevation = asin(Rh20)
+    """
 
     CAL_THRESHOLD = np.deg2rad(25.0)
 
     def __init__(self, flip=False):
         self.lock = threading.Lock()
         self.sign = -1.0 if flip else 1.0
+        self.psign = 1.0
         self.R = None
         self.R0 = None
+        self.Mh = None            # columns: head forward, left, up in device coordinates
         self.raw_yaw = 0.0
+        self.raw_pitch = 0.0      # gaze elevation, radians, up positive
         self.t_last = 0.0
         self.count = 0
         self.cal_start = None
+        self.nod = None
         self.message = "waiting for phone"
         self.stop = threading.Event()
 
@@ -76,7 +87,7 @@ class HeadTracker:
             self.R = R
             if self.R0 is None:
                 self.R0 = R
-            self.raw_yaw = yaw_of(R @ self.R0.T)
+            self._pose()
             self.t_last = time.monotonic()
             self.count += 1
             if self.cal_start is not None:
@@ -86,12 +97,48 @@ class HeadTracker:
                     self.cal_start = None
                     self.message = ("calibrated: left turn = %s. Face forward and recenter."
                                     % ("normal" if self.sign > 0 else "inverted"))
+            if self.nod is not None:
+                self._nod_step(R)
+
+    def _pose(self):
+        A = self.R0.T @ self.R
+        if self.Mh is None:
+            self.raw_yaw = yaw_of(self.R @ self.R0.T)
+            self.raw_pitch = 0.0
+        else:
+            Rh = self.Mh.T @ A @ self.Mh
+            self.raw_yaw = float(np.arctan2(Rh[1, 0], Rh[0, 0]))
+            self.raw_pitch = float(np.arcsin(np.clip(Rh[2, 0], -1, 1)))
+
+    def _nod_step(self, R):
+        n = self.nod
+        D = R @ n["R"].T
+        ang = float(np.arccos(np.clip((np.trace(D) - 1) / 2, -1, 1)))
+        if ang > n["max"]:
+            n["max"], n["D"] = ang, D
+        if n["max"] > np.deg2rad(15) and ang < 0.4 * n["max"]:
+            D = n["D"]
+            a = np.array([D[2, 1] - D[1, 2], D[0, 2] - D[2, 0], D[1, 0] - D[0, 1]])
+            a /= max(np.linalg.norm(a), 1e-9)          # rotation axis in the world frame
+            if abs(a[2]) > 0.6:
+                self.message = "nod not detected (keep your head upright and nod down/up). Try again."
+            else:
+                left = np.array([a[0], a[1], 0.0])
+                left /= np.linalg.norm(left)
+                fwd = np.cross(left, [0.0, 0.0, 1.0])  # left x up = forward
+                world = np.stack([fwd, left, [0.0, 0.0, 1.0]], 1)
+                self.Mh = n["R"].T @ world             # head axes in device coordinates
+                self.R0 = n["R"].copy()                # recentre at the start of the nod
+                self._pose()
+                self.message = "pitch calibrated (nod %.0f deg). Look up to test; 'Invert pitch' if reversed." % np.rad2deg(n["max"])
+            self.nod = None
 
     def recenter(self):
         with self.lock:
             if self.R is not None:
                 self.R0 = self.R.copy()
                 self.raw_yaw = 0.0
+                self.raw_pitch = 0.0
                 self.message = "recentered"
 
     def toggle_flip(self):
@@ -99,22 +146,46 @@ class HeadTracker:
             self.sign = -self.sign
             self.message = "direction %s" % ("inverted" if self.sign < 0 else "normal")
 
+    def toggle_pitch_flip(self):
+        with self.lock:
+            self.psign = -self.psign
+            self.message = "pitch %s" % ("inverted" if self.psign < 0 else "normal")
+
     def start_calibration(self):
         with self.lock:
             self.cal_start = self.raw_yaw
             self.message = "calibrating: turn your head LEFT about 45 degrees"
 
+    def start_nod(self):
+        with self.lock:
+            if self.R is None:
+                self.message = "start the sensors first"
+                return
+            self.nod = dict(R=self.R.copy(), max=0.0, D=None)
+            self.message = "look straight ahead, then nod DOWN once and come back up"
+
     # -- called by the audio / UI side
+    @property
+    def pitch_calibrated(self):
+        return self.Mh is not None
+
     def get(self):
         """(yaw_rad CCW=left positive, seconds since last sample or inf)."""
         with self.lock:
             age = time.monotonic() - self.t_last if self.count else float("inf")
             return self.sign * self.raw_yaw, age
 
+    def get_pose(self):
+        """(yaw_rad left-positive, pitch_rad up-positive, seconds since last sample)."""
+        with self.lock:
+            age = time.monotonic() - self.t_last if self.count else float("inf")
+            return self.sign * self.raw_yaw, self.psign * self.raw_pitch, age
+
     def status(self):
         with self.lock:
             return dict(yaw=float(np.rad2deg(self.sign * self.raw_yaw)), flip=self.sign < 0,
-                        msg=self.message, n=self.count)
+                        pitch=float(np.rad2deg(self.psign * self.raw_pitch)),
+                        pcal=self.Mh is not None, msg=self.message, n=self.count)
 
 
 # ----------------------------------------------------------------- phone page
@@ -134,10 +205,12 @@ button.sec{background:#333}
 <button id="start">1. Start sensors</button>
 <svg id="dial" viewBox="-50 -50 100 100"><circle r="46" fill="none" stroke="#444" stroke-width="2"/>
 <g id="needle"><line x1="0" y1="0" x2="0" y2="-40" stroke="#2a6df4" stroke-width="4" stroke-linecap="round"/></g></svg>
-<div id="yaw">--</div><div id="msg"></div><div id="st"></div>
+<div id="yaw">--</div><div id="pit" style="text-align:center;color:#8ab">pitch --</div><div id="msg"></div><div id="st"></div>
 <button id="rc" class="sec">Recenter in 5 s (then look straight ahead)</button>
 <button id="cal" class="sec">Calibrate direction (turn head left)</button>
 <button id="flip" class="sec">Invert direction</button>
+<button id="nod" class="sec">Calibrate pitch (look straight, nod DOWN once)</button>
+<button id="pflip" class="sec">Invert pitch</button>
 <script>
 let ws=null,wake=null,got=0,started=false;
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
@@ -148,6 +221,7 @@ function connect(){
   ws.onmessage=e=>{const s=JSON.parse(e.data);
     $('yaw').textContent=s.yaw.toFixed(0)+'°';
     $('needle').setAttribute('transform','rotate('+(-s.yaw)+')');
+    $('pit').textContent=s.pcal?('pitch '+s.pitch.toFixed(0)+'\u00b0 (up +)'):'pitch not calibrated (optional)';
     if(s.msg)msg(s.msg);};
 }
 function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));}
@@ -174,6 +248,9 @@ $('rc').onclick=()=>{let n=5;const iv=setInterval(()=>{
   if(n>0){msg('recentering in '+n+'...');n--;}else{clearInterval(iv);send({t:'recenter'});}},1000);};
 $('cal').onclick=()=>send({t:'cal'});
 $('flip').onclick=()=>send({t:'flip'});
+$('nod').onclick=()=>{let n=3;const iv=setInterval(()=>{
+  if(n>0){msg('look straight ahead... '+n);n--;}else{clearInterval(iv);send({t:'nod'});}},1000);};
+$('pflip').onclick=()=>send({t:'pflip'});
 </script></body></html>
 """
 
@@ -363,6 +440,10 @@ class TrackerServer:
                         tr.toggle_flip()
                     elif t == "cal":
                         tr.start_calibration()
+                    elif t == "nod":
+                        tr.start_nod()
+                    elif t == "pflip":
+                        tr.toggle_pitch_flip()
                 except (ValueError, KeyError, TypeError):
                     pass
         finally:
@@ -371,7 +452,7 @@ class TrackerServer:
 
 # ----------------------------------------------------------------- terminal keys
 def key_listener(tracker, extra=None):
-    """r = recenter, f = flip direction, q = quit.  Silently skipped without a TTY."""
+    """r = recenter, f = flip yaw, n = nod-calibrate pitch, p = flip pitch, q = quit.  Silently skipped without a TTY."""
     import sys
     if not sys.stdin or not sys.stdin.isatty():
         return
@@ -398,6 +479,10 @@ def key_listener(tracker, extra=None):
                         tracker.recenter()
                     elif ch in "fF":
                         tracker.toggle_flip()
+                    elif ch in "nN":
+                        tracker.start_nod()
+                    elif ch in "pP":
+                        tracker.toggle_pitch_flip()
                     elif ch in "qQ\x03":
                         tracker.stop.set()
             finally:

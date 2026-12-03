@@ -9,6 +9,7 @@ Structure (all convolution is uniform-partitioned, FFT based):
            2 big blocks later, so it can be computed on a worker thread with a
            whole big block of slack.
 """
+import os
 import queue
 import sys
 import threading
@@ -59,7 +60,8 @@ def partition(ir, B, n_parts=None):
 
 
 class LiveEngine:
-    def __init__(self, scene, step_deg=3.0, block=512, big_factor=8, progress=None):
+    def __init__(self, scene, step_deg=3.0, block=512, big_factor=8, progress=None,
+                 pitch_max=0.0, pitch_step=15.0):
         fs, B = scene.fs, block
         self.fs, self.B, self.S = fs, B, len(scene.sources)
         self.step = np.deg2rad(step_deg)
@@ -75,31 +77,24 @@ class LiveEngine:
         n_cut = min(n_fft, int((opt["t_mix"] + 0.03) * fs))
         self.n_cut = n_cut
 
-        # --- yaw grid of early responses (absolute room yaw), threaded
-        grid = np.zeros((self.G, self.S, 2, n_cut), np.float32)
-        tasks = [(g, s) for g in range(self.G) for s in range(self.S)]
-        done = [0]
-        lock = threading.Lock()
-
-        def work(t):
-            g, s = t
-            l, r, _ = geoms[s].render(g * self.step)
-            grid[g, s, 0], grid[g, s, 1] = l[:n_cut], r[:n_cut]
-            with lock:
-                done[0] += 1
-                if progress and done[0] % 8 == 0:
-                    progress(done[0], len(tasks))
-
-        import os
-        with ThreadPoolExecutor(max_workers=max(1, os.cpu_count() or 1)) as ex:
-            list(ex.map(work, tasks))
-        if progress:
-            progress(len(tasks), len(tasks))
-        self.grid_td = grid
+        # --- grid of early responses: absolute room yaw x head pitch.  Pitch 0 is rendered now;
+        #     other pitch rows are rendered on demand in the background (start_pitch_render).
+        self.geoms, self.n_fft = geoms, n_fft
+        self.P_e = max(1, -(-n_cut // B))
+        self.pstep = float(pitch_step)
+        if pitch_max > 0:
+            k = int(np.floor(pitch_max / self.pstep + 1e-9))
+            self.pitches = np.deg2rad(np.arange(-k, k + 1) * self.pstep)
+        else:
+            self.pitches = np.zeros(1)
+        self.Gp = len(self.pitches)
+        self.pstep_rad = np.deg2rad(self.pstep)
+        self.p0 = int(np.argmin(np.abs(self.pitches)))
+        self.rows = [None] * self.Gp
+        self.grid_td, self.rows[self.p0] = self._render_row(self.p0, os.cpu_count() or 1, progress)
         self.tail_td = tail
-        P_e = max(1, -(-n_cut // B))
-        self.Hearly = np.stack([partition(grid[g], B, P_e) for g in range(self.G)])  # (G,P,S,2,K)
-        self.early = PartitionedConvolver(B, self.S, P_e)
+        self.early = PartitionedConvolver(B, self.S, self.P_e)
+        self._pitch_thread = None
 
         # --- static tail: two stages
         self.BS = B * big_factor
@@ -120,9 +115,56 @@ class LiveEngine:
         self.play2_off = 0
         self.cur = 0
         self.gain = 1.0
-        self.reset_state()
+        self.reset_state()  # also sets cur_p
 
-    def reset_state(self, cur=None):
+    def _render_row(self, ip, workers, progress=None):
+        """Early-response spectra for every yaw at pitch row `ip`: (td (G,S,2,n_cut), H (G,P,S,2,K))."""
+        B, n_cut, G, S = self.B, self.n_cut, self.G, self.S
+        grid = np.zeros((G, S, 2, n_cut), np.float32)
+        tasks = [(g, sidx) for g in range(G) for sidx in range(S)]
+        done, lock = [0], threading.Lock()
+
+        def work(t):
+            g, sidx = t
+            l, r, _ = self.geoms[sidx].render(g * self.step, float(self.pitches[ip]))
+            grid[g, sidx, 0], grid[g, sidx, 1] = l[:n_cut], r[:n_cut]
+            with lock:
+                done[0] += 1
+                if progress and done[0] % 8 == 0:
+                    progress(done[0], len(tasks))
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            list(ex.map(work, tasks))
+        if progress:
+            progress(len(tasks), len(tasks))
+        H = np.stack([partition(grid[g], B, self.P_e) for g in range(G)])
+        return grid, H
+
+    def start_pitch_render(self):
+        """Render the remaining pitch rows in the background (idempotent)."""
+        if self.Gp <= 1 or self._pitch_thread is not None:
+            return
+
+        def run():
+            order = sorted((k for k in range(self.Gp) if k != self.p0), key=lambda k: abs(self.pitches[k]))
+            for k in order:
+                self.rows[k] = self._render_row(k, max(1, (os.cpu_count() or 2) - 1))[1]
+
+        self._pitch_thread = threading.Thread(target=run, daemon=True)
+        self._pitch_thread.start()
+
+    def wait_ready(self):
+        if self._pitch_thread is not None:
+            self._pitch_thread.join()
+
+    @property
+    def rows_ready(self):
+        return sum(r is not None for r in self.rows)
+
+    def pitch_mem_mb(self):
+        return self.Gp * self.G * self.P_e * self.S * 2 * (self.B + 1) * 8 / 1e6
+
+    def reset_state(self, cur=None, cur_p=None):
         """Clear all convolution history (and optionally jump to a grid position)."""
         for c in (self.early, self.c1, getattr(self, "c2", None)):
             if c is not None:
@@ -137,6 +179,7 @@ class LiveEngine:
         self.play2_off = 0
         if cur is not None:
             self.cur = cur
+        self.cur_p = self.p0 if cur_p is None else cur_p
 
     def grid_index(self, yaw):
         return int(np.round((yaw % (2 * np.pi)) / self.step)) % self.G
@@ -154,21 +197,26 @@ class LiveEngine:
         ir[:, :, :self.n_cut] += self.grid_td[g]
         return ir
 
-    def process(self, x, head_yaw):
-        """x: (B,S) float32 -> (B,2) float32 for a head facing head_yaw (rad, room frame)."""
+    def process(self, x, head_yaw, head_pitch=0.0):
+        """x: (B,S) float32 -> (B,2) float32 for a head facing head_yaw (rad, room frame),
+        looking head_pitch rad above the horizon."""
         B = self.B
-        # early path with hysteresis + crossfade
+        iy, ip = self.cur, self.cur_p
         d = (head_yaw - self.cur * self.step + np.pi) % (2 * np.pi) - np.pi
-        tgt = self.cur
         if abs(d) > 0.65 * self.step:
-            tgt = self.grid_index(head_yaw)
+            iy = self.grid_index(head_yaw)
+        if self.Gp > 1:
+            p = float(np.clip(head_pitch, self.pitches[0], self.pitches[-1]))
+            if abs(p - self.pitches[ip]) > 0.65 * self.pstep_rad:
+                ready = [k for k in range(self.Gp) if self.rows[k] is not None]
+                ip = min(ready, key=lambda k: abs(self.pitches[k] - p))
         self.early.push(x)
-        y = self.early.mix(self.Hearly[self.cur])
-        if tgt != self.cur:
-            y2 = self.early.mix(self.Hearly[tgt])
+        y = self.early.mix(self.rows[self.cur_p][self.cur])
+        if (iy, ip) != (self.cur, self.cur_p):
+            y2 = self.early.mix(self.rows[ip][iy])
             w = (0.5 - 0.5 * np.cos(np.pi * (np.arange(B) + 0.5) / B)).astype(np.float32)[:, None]
             y = (1 - w) * y + w * y2
-            self.cur = tgt
+            self.cur, self.cur_p = iy, ip
         # tail stage 1
         self.c1.push(x)
         y = y + self.c1.mix(self.H1)
@@ -197,13 +245,17 @@ def match_level(engine, x, yaw0, seconds=10.0):
         for e in range(2):
             y[:, e] += oaconvolve(seg[:, s], ir[s, e])
     y = y[:len(seg)]
-    engine.gain = float(np.sqrt(np.mean(seg ** 2)) / max(np.sqrt(np.mean(y ** 2)), 1e-12))
+    pin = np.sum(np.mean(seg ** 2, axis=0)) / min(engine.S, 2)   # total input power per ear
+    engine.gain = float(np.sqrt(pin) / max(np.sqrt(np.mean(y ** 2)), 1e-12))
     return engine.gain
 
 
-def simulate(engine, x, yaw_fn, base_yaw):
+def simulate(engine, x, yaw_fn, base_yaw, pitch_fn=None):
     """Offline block-by-block run of exactly the live code path.
-    yaw_fn(t_seconds) -> head yaw delta (rad).  Returns (N,2)."""
+    yaw_fn(t_seconds) -> head yaw delta (rad); pitch_fn(t) -> pitch (rad, up +).  Returns (N,2)."""
+    if pitch_fn is not None and engine.Gp > 1:
+        engine.start_pitch_render()
+        engine.wait_ready()
     B = engine.B
     n_blocks = -(-len(x) // B)
     xp = np.zeros((n_blocks * B, engine.S), np.float32)
@@ -211,7 +263,8 @@ def simulate(engine, x, yaw_fn, base_yaw):
     out = np.zeros((n_blocks * B, 2), np.float32)
     for i in range(n_blocks):
         t = i * B / engine.fs
-        out[i * B:(i + 1) * B] = engine.process(xp[i * B:(i + 1) * B], base_yaw + yaw_fn(t))
+        out[i * B:(i + 1) * B] = engine.process(xp[i * B:(i + 1) * B], base_yaw + yaw_fn(t),
+                                                pitch_fn(t) if pitch_fn else 0.0)
     return out[:len(x)]
 
 
@@ -240,9 +293,9 @@ def play(engine, x, tracker, base_yaw, device=None, loop=True, queue_blocks=2, q
                 if not loop:
                     blk[np.arange(pos, pos + B) >= n] = 0
             pos += B
-            yaw, age = tracker.get()
+            yaw, pitch, age = tracker.get_pose()
             t0 = time.perf_counter()
-            y = engine.process(blk, base_yaw + yaw)  # a stale phone just holds its last yaw
+            y = engine.process(blk, base_yaw + yaw, pitch)  # a stale phone just holds its last pose
             c = np.abs(y) > 1.0
             if c.any():
                 stats["clip"] += 1
@@ -276,12 +329,16 @@ def play(engine, x, tracker, base_yaw, device=None, loop=True, queue_blocks=2, q
         if not quiet:
             print("audio running: output latency %.0f ms + tracker (wifi) ~10-30 ms" % (lat * 1e3), file=sys.stderr)
         while not tracker.stop.is_set():
-            yaw, age = tracker.get()
+            yaw, pitch, age = tracker.get_pose()
+            if tracker.pitch_calibrated:
+                engine.start_pitch_render()
             if not quiet:
                 state = ("no phone" if age == float("inf") else
                          "STALE %.1fs" % age if age > 1.0 else "ok")
-                print("\ryaw %+6.1f deg  tracker %-10s render %.1f/%.1f ms  late %d xruns %d clip %d   "
-                      % (np.rad2deg(yaw), state, stats.get("last_ms", 0), 1e3 * B / engine.fs,
+                pr = ("  pitch %+4.0f (%d/%d rows)" % (np.rad2deg(pitch), engine.rows_ready, engine.Gp)
+                      if engine.Gp > 1 and tracker.pitch_calibrated else "")
+                print("\ryaw %+6.1f deg%s  tracker %-10s render %.1f/%.1f ms  late %d xruns %d clip %d   "
+                      % (np.rad2deg(yaw), pr, state, stats.get("last_ms", 0), 1e3 * B / engine.fs,
                          stats["late"], stats["xruns"], stats["clip"]), end="", file=sys.stderr)
             time.sleep(0.1)
     th.join(1)

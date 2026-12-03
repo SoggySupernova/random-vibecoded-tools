@@ -65,11 +65,14 @@ class EarlyGeometry:
         self.d, self.r, self.tau, self.gain_bins = d, r, tau, gain @ W
         self.hrtf, self.n_fft = hrtf, n_fft
 
-    def render(self, yaw):
-        """Binaural early response (left, right, n_images) for a head facing `yaw` rad."""
-        fwd = np.array([np.cos(yaw), np.sin(yaw), 0.0])
-        left = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
-        u = np.stack([self.d @ fwd, self.d @ left, self.d[:, 2]], 1) / self.r[:, None]
+    def render(self, yaw, pitch=0.0):
+        """Binaural early response (left, right, n_images) for a head facing `yaw` rad
+        (CCW from +x) and looking `pitch` rad above the horizon (no roll)."""
+        cy, sy, ce, se = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
+        fwd = np.array([cy * ce, sy * ce, se])
+        left = np.array([-sy, cy, 0.0])
+        up = np.array([-cy * se, -sy * se, ce])
+        u = np.stack([self.d @ fwd, self.d @ left, self.d @ up], 1) / self.r[:, None]
         SL = np.zeros(self.n_fft // 2 + 1, complex)
         SR = np.zeros_like(SL)
         for s in range(0, len(self.r), 256):

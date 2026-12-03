@@ -70,9 +70,24 @@ def parse_args():
     g = p.add_argument_group("rendering")
     g.add_argument("--hrtf", default="builtin", metavar="builtin|FILE.sofa")
     g.add_argument("--head-radius", type=float, default=0.0875)
-    g.add_argument("--hrtf-norm", choices=["diffuse", "none"], default="diffuse",
-                   help="SOFA level: match the built-in model's diffuse-field level (default) or keep file gain")
+    g.add_argument("--hrtf-norm", choices=["scene", "diffuse", "none"], default="scene",
+                   help="SOFA level. scene (default): early field gets the same energy as the built-in "
+                        "model in this room, so dry/wet balance matches it; diffuse: match diffuse-field "
+                        "level; none: keep the file's gain")
+    g.add_argument("--fade-ms", type=float, help="early->late cross-fade length (default: 30 ms, "
+                   "longer for large rooms; a longer fade starts the reverb tail sooner)")
     g.add_argument("--hrtf-info", metavar="FILE.sofa", help="describe a SOFA HRTF file and exit")
+    g.add_argument("--hrtf-demo", nargs="+", metavar=("OUT.wav", "SOFA"),
+                   help="blind front/back listening test comparing the built-in model and SOFA files, then exit")
+    g.add_argument("--rear-cue", type=float, default=4.0,
+                   help="built-in model: high-frequency loss for sources behind you, dB (default 4; try 8-10 if "
+                        "front/back sound alike)")
+    g.add_argument("--front-cue", type=float, default=0.0,
+                   help="built-in model: ~3 kHz presence boost for sources in front, dB (default 0)")
+    g.add_argument("--upmix", choices=["none", "surround5", "surround7"], default="none",
+                   help="spread a stereo recording around you: direct sound stays in front, ambience/wide content "
+                        "goes to decorrelated side/rear virtual speakers")
+    g.add_argument("--upmix-amount", type=float, default=1.0, help="0 = fronts only .. 1 = full surround (default 1)")
     g.add_argument("--mix-ms", type=float, help="early/late mixing time (default from room volume)")
     g.add_argument("--max-order", type=int, default=40, help="maximum reflection order (default 40)")
     g.add_argument("--rt-model", choices=["eyring", "sabine"], default="eyring")
@@ -86,12 +101,15 @@ def parse_args():
     g.add_argument("--live", action="store_true", help="play INPUT in real time, following the phone's head yaw")
     g.add_argument("--track-test", action="store_true", help="only run the phone tracker and show yaw (no audio)")
     g.add_argument("--simulate", metavar="OUT.wav", help="run the live engine offline over a head-motion path")
-    g.add_argument("--sim-path", metavar="CSV", help="t_seconds,yaw_degrees rows for --simulate (default: slow +-60 sweep)")
+    g.add_argument("--sim-path", metavar="CSV", help="t_seconds,yaw_degrees[,pitch_degrees] rows for --simulate (default: slow +-60 sweep)")
     g.add_argument("--tracker-port", type=int, default=8443)
     g.add_argument("--cert", help="TLS certificate (default: self-signed, generated)")
     g.add_argument("--key", help="TLS private key")
     g.add_argument("--flip-yaw", action="store_true", help="invert head-turn direction (also: f key / phone button)")
-    g.add_argument("--live-step", type=float, default=3.0, help="yaw grid resolution in degrees (default 3)")
+    g.add_argument("--live-step", type=float, help="yaw grid resolution in degrees (default 3, or 5 with pitch)")
+    g.add_argument("--pitch-max", type=float, default=45.0,
+                   help="max head pitch (up/down) pre-rendered in --live, degrees; 0 = yaw only (default 45)")
+    g.add_argument("--pitch-step", type=float, default=15.0, help="pitch grid resolution in degrees (default 15)")
     g.add_argument("--block", type=int, default=512, help="audio block size in samples (default 512)")
     g.add_argument("--device", help="sounddevice output device name or index")
     g.add_argument("--live-rate", type=int, help="output sample rate (default: device default)")
@@ -154,6 +172,22 @@ def build_room(a):
     return dict(dims=dims, alpha=alpha, names=names)
 
 
+def scene_gain(room, sources, lis, yaw, hrtf, ref, fs, opt, n_fft, n_yaw=4):
+    """Scale for `hrtf` so the early field (direct + image sources) of THIS scene has the same
+    energy as with the reference model.  Keeps the dry/early-to-late-tail balance HRTF-independent."""
+    from rp_engine import EarlyGeometry
+    def energy(h):
+        tot = 0.0
+        for s in sources:
+            g = EarlyGeometry(room, s, lis, h, fs, opt["c"], opt["t_mix"], opt["fade"], n_fft,
+                              opt["m_air"], opt["max_order"], opt["direct_db"])
+            for k in range(n_yaw):
+                l, r, _ = g.render(yaw + 2 * np.pi * k / n_yaw)
+                tot += float((l ** 2).sum() + (r ** 2).sum())
+        return tot
+    return float(np.sqrt(energy(ref) / max(energy(hrtf), 1e-30)))
+
+
 def prepare(a, fs_target=None):
     x, fs = read_audio(a.input)
     if fs_target and fs_target != fs:
@@ -167,6 +201,11 @@ def prepare(a, fs_target=None):
         x = x[:, :2]
     if a.layout == "mono" or x.shape[1] == 1:
         x = x.mean(1, keepdims=True)
+    if a.upmix != "none":
+        if x.shape[1] != 2:
+            raise SystemExit("--upmix needs a stereo input (and not --layout mono)")
+        from rp_upmix import upmix
+        x = upmix(x, fs, a.upmix, a.upmix_amount)
     n_src = x.shape[1]
 
     room = build_room(a)
@@ -191,7 +230,13 @@ def prepare(a, fs_target=None):
     if a.source_height is not None and a.source:
         centre[2] = a.source_height
     sources = []
-    if n_src == 2:
+    if a.upmix != "none":
+        from rp_upmix import speaker_positions
+        sources, r_used = speaker_positions(a.upmix, lis, np.arctan2(dv[1], dv[0]), dist, centre[2], room["dims"])
+        if r_used < dist - 1e-6:
+            print("note: speaker circle shrunk from %.1f to %.1f m to fit the room" % (dist, r_used), file=sys.stderr)
+            dist = r_used
+    elif n_src == 2:
         horiz = dv[:2] / max(np.linalg.norm(dv[:2]), 1e-9)
         perp = np.array([-horiz[1], horiz[0], 0.0])  # towards the listener's left
         half = dist * np.tan(np.deg2rad(a.spread))
@@ -206,13 +251,22 @@ def prepare(a, fs_target=None):
     m_air = np.zeros(len(BANDS)) if a.no_air else air_absorption(BANDS, a.humidity)
     V = L * W * H
     t_mix = (a.mix_ms / 1000.0) if a.mix_ms else float(np.clip((50.0 + 0.0117 * V) / 1000.0, 0.04, 0.20))
-    opt = dict(c=c, m_air=m_air, rt_model=a.rt_model, t_mix=t_mix, fade=min(0.03, 0.4 * t_mix),
+    opt = dict(c=c, m_air=m_air, rt_model=a.rt_model, t_mix=t_mix, fade=(a.fade_ms / 1000.0 if a.fade_ms else (min(0.03, 0.4 * t_mix) if t_mix < 0.075 else 0.75 * t_mix)),
                max_ir=a.max_ir, seed=a.seed, src_coh=float(np.clip(a.source_coherence, 0, 0.99)),
                reverb_db=a.reverb_db, direct_db=a.direct_db, max_order=a.max_order)
 
     n_fft_probe = 1 << int(np.ceil(np.log2((t_mix + 0.04) * fs)))
-    hrtf = (SphericalHRTF(fs, n_fft_probe, c, a.head_radius) if a.hrtf == "builtin"
-            else SofaHRTF(a.hrtf, fs, n_fft_probe, a.hrtf_norm))
+    opt["fade"] = min(opt["fade"], 0.9 * t_mix)
+    if a.hrtf == "builtin":
+        hrtf = SphericalHRTF(fs, n_fft_probe, c, a.head_radius, a.rear_cue, a.front_cue)
+    else:
+        hrtf = SofaHRTF(a.hrtf, fs, n_fft_probe, "diffuse" if a.hrtf_norm == "diffuse" else "none")
+        if a.hrtf_norm == "scene":
+            ref = SphericalHRTF(fs, n_fft_probe, c, a.head_radius, a.rear_cue, a.front_cue)
+            g = scene_gain(room, sources, lis, yaw, hrtf, ref, fs, opt, n_fft_probe)
+            hrtf.ir *= g
+            hrtf.gain_db = 20 * np.log10(g)
+            hrtf.name = hrtf.name.split(", level")[0] + ", level %+.1f dB to match built-in balance)" % hrtf.gain_db
 
     return SimpleNamespace(x=x, fs=fs, room=room, lis=lis, yaw=yaw, sources=sources, opt=opt,
                            hrtf=hrtf, dist=dist, c=c, V=V, dims=(L, W, H), n_src=n_src)
@@ -231,7 +285,8 @@ def start_tracker(a):
     except ImportError:
         pass
     print("Accept the certificate warning, tap 'Start sensors', put the phone on your head, then"
-          " 'Recenter in 5 s'.\nKeys here: r = recenter, f = flip direction, q = quit.\n", file=sys.stderr)
+          " 'Recenter in 5 s'.\nOptional pitch (looking up/down): 'Calibrate pitch', look straight, nod DOWN once.\n"
+          "Keys here: r = recenter, f = flip yaw, n = calibrate pitch, p = flip pitch, q = quit.\n", file=sys.stderr)
     key_listener(tr)
     return tr
 
@@ -240,13 +295,15 @@ def run_track_test(a):
     tr = start_tracker(a)
     try:
         while not tr.stop.is_set():
-            yaw, age = tr.get()
+            yaw, pitch, age = tr.get_pose()
             deg = np.rad2deg(yaw)
             bar = [" "] * 41
             bar[int(np.clip(round(deg / 180 * 20), -20, 20)) + 20] = "#"
             bar[20] = "|" if bar[20] == " " else bar[20]
             state = "no phone yet" if age == float("inf") else ("STALE" if age > 1 else "ok")
-            print("\r%s %+7.1f deg  (left = +)  %-12s" % ("".join(bar), deg, state), end="", file=sys.stderr)
+            print("\r%s %+7.1f deg (left +)  pitch %+5.1f (up +)%s  %-12s" % (
+                "".join(bar), deg, np.rad2deg(pitch), "" if tr.pitch_calibrated else " [not calibrated]", state),
+                end="", file=sys.stderr)
             time.sleep(0.05)
     except KeyboardInterrupt:
         pass
@@ -279,7 +336,14 @@ def run_live(a):
     def prog(i, n):
         print("\rpre-rendering yaw grid %3d%%" % (100 * i / n), end="", file=err)
     t0 = time.time()
-    eng = rp_live.LiveEngine(sc, a.live_step, a.block, progress=None if a.quiet else prog)
+    step = a.live_step or (3.0 if a.pitch_max <= 0 else 5.0)
+    eng = rp_live.LiveEngine(sc, step, a.block, progress=None if a.quiet else prog,
+                             pitch_max=a.pitch_max, pitch_step=a.pitch_step)
+    if eng.Gp > 1:
+        print("\npitch: %d rows (+-%g deg) will render in the background once pitch is calibrated "
+              "(~%.0f MB)%s" % (eng.Gp, a.pitch_max, eng.pitch_mem_mb(),
+                              "  -- large: try --pitch-step 20 or --live-step 6" if eng.pitch_mem_mb() > 1500 else ""),
+              file=err)
     gain = rp_live.match_level(eng, sc.x, sc.yaw)
     print("\r%d yaw positions x %d speaker(s), %d image sources, tail %.1f s, ready in %.1f s (gain %.2f)" % (
         eng.G, eng.S, eng.n_images, eng.tail_td.shape[2] / sc.fs, time.time() - t0, gain), file=err)
@@ -288,9 +352,11 @@ def run_live(a):
         if a.sim_path:
             pts = np.loadtxt(a.sim_path, delimiter=",", ndmin=2)
             fn = lambda t: np.deg2rad(np.interp(t, pts[:, 0], pts[:, 1]))
+            pfn = (lambda t: np.deg2rad(np.interp(t, pts[:, 0], pts[:, 2]))) if pts.shape[1] > 2 else None
         else:
             fn = lambda t: np.deg2rad(60.0 * np.sin(2 * np.pi * t / 8.0))
-        y = rp_live.simulate(eng, sc.x, fn, sc.yaw)
+            pfn = None
+        y = rp_live.simulate(eng, sc.x, fn, sc.yaw, pfn)
         pk = np.abs(y).max()
         if pk > 0.98:
             y *= 0.98 / pk
@@ -307,8 +373,25 @@ def run_live(a):
         tr.stop.set()
 
 
+def run_hrtf_demo(a):
+    from rp_demo import make_demo
+    fs, n_fft = a.live_rate or 48000, 4096
+    out, files = a.hrtf_demo[0], a.hrtf_demo[1:]
+    items = [("built-in model (rear cue %g dB, front cue %g dB)" % (a.rear_cue, a.front_cue),
+              SphericalHRTF(fs, n_fft, 343.0, a.head_radius, a.rear_cue, a.front_cue), n_fft)]
+    items += [(os.path.basename(f), SofaHRTF(f, fs, n_fft, "diffuse"), n_fft) for f in files]
+    y, key = make_demo(items, fs)
+    sf.write(out, y, fs, subtype="PCM_24")
+    print("wrote %s (%.0f s). Headphones on, no head movement. Each section starts with N beeps;\n"
+          "write down F (front) or B (back) for each of the 8 noise bursts, then compare:\n" % (out, len(y) / fs))
+    for k in key:
+        print("   " + k)
+
+
 def main():
     a = parse_args()
+    if a.hrtf_demo:
+        return run_hrtf_demo(a)
     if a.list_materials:
         print("%-14s" % "material", *["%6d" % b for b in BANDS], sep=" ")
         for k, v in MATERIALS.items():
@@ -359,7 +442,8 @@ def main():
 
     ref = y[:x.shape[0]]
     if a.normalize == "rms":
-        g = np.sqrt(np.mean(x.astype(np.float64) ** 2)) / max(np.sqrt(np.mean(ref ** 2)), 1e-12)
+        pin = np.sum(np.mean(x.astype(np.float64) ** 2, axis=0)) / min(x.shape[1], 2)  # total power per ear
+        g = np.sqrt(pin) / max(np.sqrt(np.mean(ref ** 2)), 1e-12)
         y *= g
         pk = np.abs(y).max()
         if pk > 0.98:

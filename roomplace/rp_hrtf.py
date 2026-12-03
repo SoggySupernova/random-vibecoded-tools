@@ -27,8 +27,9 @@ class SphericalHRTF:
     """
     AMIN, THMIN = 0.1, np.deg2rad(150.0)
 
-    def __init__(self, fs, n_fft, c=343.0, head_radius=0.0875):
+    def __init__(self, fs, n_fft, c=343.0, head_radius=0.0875, rear_db=4.0, front_db=0.0):
         self.a, self.c = head_radius, c
+        self.rear_db, self.front_db = rear_db, front_db
         self.f = np.fft.rfftfreq(n_fft, 1.0 / fs)
         self.w = 2 * np.pi * self.f
         self.w0 = c / head_radius
@@ -38,7 +39,10 @@ class SphericalHRTF:
         f = np.maximum(self.f, 1.0)[None, :]
         rear = np.clip(-u[:, 0], 0, 1)[:, None]
         ramp = np.clip(np.log2(f / 2000.0) / 2.0, 0, 1)
-        g = 10 ** (-4.0 * rear * ramp / 20.0)
+        g = 10 ** (-self.rear_db * rear * ramp / 20.0)
+        if self.front_db:  # concha-like presence boost around 3 kHz for frontal sources
+            front = np.clip(u[:, 0], 0, 1)[:, None]
+            g = g * 10 ** (self.front_db * front * np.exp(-0.5 * (np.log2(f / 3200.0) / 0.5) ** 2) / 20.0)
         el = np.arcsin(np.clip(u[:, 2], -1, 1))
         fn = (8000.0 + 3000.0 * np.sin(el))[:, None]
         depth = (0.5 * (0.4 + 0.6 * np.minimum(1.0, np.abs(el) / np.deg2rad(45))))[:, None]
